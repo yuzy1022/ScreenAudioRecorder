@@ -42,10 +42,13 @@ data class RecorderSettings(
     val videoFolderUri: String? = null,
     /** null 이면 기본 위치(Music/<폴더명>) */
     val audioFolderUri: String? = null,
-    val defaultFolderName: String = "ScreenAudioRecorder",
+    /** 기본 위치(Movies/, Music/) 아래 하위 폴더 이름. 빈 값이면 하위 폴더 없이 바로 저장 */
+    val subFolderName: String = "",
     val showOverlay: Boolean = true,
     val countdownSec: Int = 3,
     val saveThumbnailFile: Boolean = false,
+    /** 썸네일 별도 저장 폴더. null 이면 녹화 파일과 같은 폴더(기본 위치일 때는 Pictures/) */
+    val thumbnailFolderUri: String? = null,
     /** 녹화 중 화면이 꺼졌을 때 동작 */
     val screenOffAction: ScreenOffAction = ScreenOffAction.CONTINUE,
     /** 기본 최대 녹화 시간(분). 0 = 제한 없음. 녹화 시간이 이 값에 도달하면 자동 종료 */
@@ -79,10 +82,11 @@ object SettingsRepository {
             audioFormat = enumOr(p.getString("audioFormat", null), d.audioFormat),
             videoFolderUri = p.getString("videoFolderUri", null),
             audioFolderUri = p.getString("audioFolderUri", null),
-            defaultFolderName = p.getString("defaultFolderName", d.defaultFolderName) ?: d.defaultFolderName,
+            subFolderName = p.getString("subFolderName", d.subFolderName) ?: d.subFolderName,
             showOverlay = p.getBoolean("showOverlay", d.showOverlay),
             countdownSec = p.getInt("countdownSec", d.countdownSec),
             saveThumbnailFile = p.getBoolean("saveThumbnailFile", d.saveThumbnailFile),
+            thumbnailFolderUri = p.getString("thumbnailFolderUri", null),
             screenOffAction = enumOr(p.getString("screenOffAction", null), d.screenOffAction),
             maxDurationMin = p.getInt("maxDurationMin", d.maxDurationMin),
         )
@@ -104,10 +108,12 @@ object SettingsRepository {
             .putString("audioFormat", s.audioFormat.name)
             .putString("videoFolderUri", s.videoFolderUri)
             .putString("audioFolderUri", s.audioFolderUri)
-            .putString("defaultFolderName", s.defaultFolderName)
+            .putString("subFolderName", s.subFolderName)
+            .remove("defaultFolderName")
             .putBoolean("showOverlay", s.showOverlay)
             .putInt("countdownSec", s.countdownSec)
             .putBoolean("saveThumbnailFile", s.saveThumbnailFile)
+            .putString("thumbnailFolderUri", s.thumbnailFolderUri)
             .putString("screenOffAction", s.screenOffAction.name)
             .putInt("maxDurationMin", s.maxDurationMin)
             .apply()

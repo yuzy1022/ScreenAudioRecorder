@@ -46,14 +46,21 @@ fun SettingsScreen(modifier: Modifier) {
     val s by SettingsRepository.state.collectAsState()
     fun set(t: (RecorderSettings) -> RecorderSettings) = SettingsRepository.update(ctx, t)
 
-    var pickFor by remember { mutableStateOf<RecordMode?>(null) }
+    // 폴더 선택 대상: "video" / "audio" / "thumb"
+    var pickFor by remember { mutableStateOf<String?>(null) }
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         val mode = pickFor
         if (uri != null && mode != null) {
             ctx.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
-            set { if (mode == RecordMode.SCREEN) it.copy(videoFolderUri = uri.toString()) else it.copy(audioFolderUri = uri.toString()) }
+            set {
+                when (mode) {
+                    "video" -> it.copy(videoFolderUri = uri.toString())
+                    "audio" -> it.copy(audioFolderUri = uri.toString())
+                    else -> it.copy(thumbnailFolderUri = uri.toString())
+                }
+            }
         }
     }
 
@@ -79,15 +86,23 @@ fun SettingsScreen(modifier: Modifier) {
 
         Section("저장 위치")
         FolderRow("영상 저장 폴더", OutputSaver.describeFolder(s, RecordMode.SCREEN), s.videoFolderUri != null,
-            onPick = { pickFor = RecordMode.SCREEN; treePicker.launch(null) },
+            onPick = { pickFor = "video"; treePicker.launch(null) },
             onReset = { set { it.copy(videoFolderUri = null) } })
         FolderRow("오디오 저장 폴더", OutputSaver.describeFolder(s, RecordMode.AUDIO), s.audioFolderUri != null,
-            onPick = { pickFor = RecordMode.AUDIO; treePicker.launch(null) },
+            onPick = { pickFor = "audio"; treePicker.launch(null) },
             onReset = { set { it.copy(audioFolderUri = null) } })
-        TextRow("기본 폴더 이름", "Movies/·Music/ 아래에 만들어지는 폴더", s.defaultFolderName) { v ->
-            set { it.copy(defaultFolderName = OutputSaver.sanitize(v)) }
-        }
+        TextRow(
+            "기본 위치 하위 폴더",
+            "비워 두면 Movies/·Music/ 에 바로 저장 (직접 고른 폴더에는 항상 바로 저장)",
+            s.subFolderName,
+            placeholder = "없음",
+        ) { v -> set { it.copy(subFolderName = if (v.isBlank()) "" else OutputSaver.sanitize(v)) } }
         SwitchRow("썸네일 이미지 따로 저장", "녹화 파일과 같은 이름의 .jpg 를 함께 저장", s.saveThumbnailFile) { v -> set { it.copy(saveThumbnailFile = v) } }
+        if (s.saveThumbnailFile) {
+            FolderRow("썸네일 저장 폴더", OutputSaver.describeThumbnailFolder(s), s.thumbnailFolderUri != null,
+                onPick = { pickFor = "thumb"; treePicker.launch(null) },
+                onReset = { set { it.copy(thumbnailFolderUri = null) } })
+        }
 
         Section("녹화 중")
         SwitchRow("플로팅 컨트롤 표시", "화면 위에 녹화 시간과 일시정지/정지 버튼 표시 (녹화 영상에도 보입니다)", s.showOverlay) { v -> set { it.copy(showOverlay = v) } }
@@ -168,16 +183,16 @@ private fun FolderRow(title: String, path: String, custom: Boolean, onPick: () -
 }
 
 @Composable
-private fun TextRow(title: String, subtitle: String, value: String, onChange: (String) -> Unit) {
+private fun TextRow(title: String, subtitle: String, value: String, placeholder: String = "", onChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var text by remember(value) { mutableStateOf(value) }
-    RowBase(title, "$value — $subtitle", { open = true })
+    RowBase(title, "${value.ifEmpty { placeholder }} — $subtitle", { open = true })
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text(title) },
-            text = { OutlinedTextField(text, { text = it }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { if (text.isNotBlank()) onChange(text); open = false }) { Text("저장") } },
+            text = { OutlinedTextField(text, { text = it }, singleLine = true, placeholder = { Text(placeholder) }) },
+            confirmButton = { TextButton(onClick = { onChange(text.trim()); open = false }) { Text("저장") } },
             dismissButton = { TextButton(onClick = { open = false }) { Text("취소") } },
         )
     }

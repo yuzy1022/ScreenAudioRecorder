@@ -21,7 +21,13 @@ object OutputSaver {
 
     fun defaultRelativePath(settings: RecorderSettings, mode: RecordMode): String {
         val root = if (mode == RecordMode.SCREEN) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
-        return "$root/${sanitize(settings.defaultFolderName)}"
+        return withSubFolder(root, settings)
+    }
+
+    /** 하위 폴더 이름이 비어 있으면 root 에 바로 저장 */
+    private fun withSubFolder(root: String, settings: RecorderSettings): String {
+        val sub = settings.subFolderName.trim()
+        return if (sub.isEmpty()) root else "$root/${sanitize(sub)}"
     }
 
     fun save(
@@ -46,10 +52,10 @@ object OutputSaver {
         }
     }
 
-    /** 썸네일 이미지를 녹화 파일 옆(또는 Pictures/<폴더명>)에 별도 저장 */
+    /** 썸네일 이미지를 지정한 썸네일 폴더 → 녹화 파일과 같은 폴더 → Pictures/ 순으로 별도 저장 */
     fun saveSidecarImage(context: Context, jpeg: ByteArray, baseName: String, mode: RecordMode, settings: RecorderSettings) {
         val name = "$baseName.jpg"
-        val tree = folderUri(settings, mode)
+        val tree = settings.thumbnailFolderUri ?: folderUri(settings, mode)
         if (tree != null) {
             copyToTree(context, Uri.parse(tree), name, "image/jpeg") { it.write(jpeg) }
         } else {
@@ -57,7 +63,7 @@ object OutputSaver {
                 context,
                 MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
                 name, "image/jpeg",
-                "${Environment.DIRECTORY_PICTURES}/${sanitize(settings.defaultFolderName)}",
+                withSubFolder(Environment.DIRECTORY_PICTURES, settings),
                 baseName,
             ) { it.write(jpeg) }
         }
@@ -97,9 +103,18 @@ object OutputSaver {
         return uri
     }
 
+    /** 썸네일 별도 저장 위치 설명 */
+    fun describeThumbnailFolder(settings: RecorderSettings): String =
+        settings.thumbnailFolderUri?.let { describeTree(it) }
+            ?: "녹화 파일과 같은 폴더 · 기본 위치면 ${withSubFolder(Environment.DIRECTORY_PICTURES, settings)}"
+
     /** 사람이 읽기 쉬운 저장 위치 설명 */
     fun describeFolder(settings: RecorderSettings, mode: RecordMode): String {
         val tree = folderUri(settings, mode) ?: return defaultRelativePath(settings, mode)
+        return describeTree(tree)
+    }
+
+    private fun describeTree(tree: String): String {
         return runCatching {
             Uri.decode(DocumentsContract.getTreeDocumentId(Uri.parse(tree))).replace("primary:", "내장 저장소/")
         }.getOrDefault(tree)
