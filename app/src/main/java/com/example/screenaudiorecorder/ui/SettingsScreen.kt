@@ -105,7 +105,7 @@ fun SettingsScreen(modifier: Modifier) {
         }
 
         Section("녹화 중")
-        SwitchRow("플로팅 컨트롤 표시", "화면 위에 녹화 시간과 일시정지/정지 버튼 표시 (녹화 영상에도 보입니다)", s.showOverlay) { v -> set { it.copy(showOverlay = v) } }
+        SwitchRow("플로팅 컨트롤 표시", "화면 위에 녹화 시간과 일시정지/정지/편집 버튼 표시. 녹화 중에도 바로 적용되며, 가장자리로 접어둘 수 있습니다. (Android 정책상 전체 화면 녹화 영상에는 함께 찍힙니다)", s.showOverlay) { v -> set { it.copy(showOverlay = v) } }
         ChoiceRow("화면이 꺼지면", s.screenOffAction, ScreenOffAction.entries.map { it to it.label }) { v -> set { it.copy(screenOffAction = v) } }
         Text(
             "‘계속 녹화’는 화면이 꺼져도 CPU를 깨워 두고 소리를 계속 녹음합니다. 화면 녹화는 꺼져 있는 동안 마지막 화면이 멈춘 채로 기록됩니다. " +

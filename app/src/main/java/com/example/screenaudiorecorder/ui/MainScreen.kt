@@ -21,7 +21,7 @@ import com.example.screenaudiorecorder.RecordingRequest
 import com.example.screenaudiorecorder.data.RecordMode
 
 @Composable
-fun MainScreen(onStartRecording: (RecordingRequest) -> Unit, onOpenTimer: () -> Unit) {
+fun MainScreen(onStartRecording: (RecordingRequest) -> Unit, onOpenTimer: () -> Unit, onOpenInfo: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var sheetMode by rememberSaveable { mutableStateOf<RecordMode?>(null) }
 
@@ -36,7 +36,7 @@ fun MainScreen(onStartRecording: (RecordingRequest) -> Unit, onOpenTimer: () -> 
     ) { padding ->
         val m = Modifier.padding(padding)
         when (tab) {
-            0 -> HomeScreen(m, onSelectMode = { sheetMode = it }, onOpenSettings = { tab = 2 }, onOpenTimer = onOpenTimer)
+            0 -> HomeScreen(m, onSelectMode = { sheetMode = it }, onOpenSettings = { tab = 2 }, onOpenTimer = onOpenTimer, onOpenInfo = onOpenInfo)
             1 -> LibraryScreen(m)
             else -> SettingsScreen(m)
         }

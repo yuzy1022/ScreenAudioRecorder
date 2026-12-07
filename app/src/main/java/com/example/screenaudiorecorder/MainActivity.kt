@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import com.example.screenaudiorecorder.data.AudioSource
 import com.example.screenaudiorecorder.data.RecordMode
@@ -27,6 +28,7 @@ import com.example.screenaudiorecorder.data.RecordingLibrary
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.service.RecordingService
 import com.example.screenaudiorecorder.ui.AppTheme
+import com.example.screenaudiorecorder.ui.LiveInfoDialog
 import com.example.screenaudiorecorder.ui.LiveTimerDialog
 import com.example.screenaudiorecorder.ui.MainScreen
 
@@ -44,6 +46,9 @@ class MainActivity : ComponentActivity() {
     private var pending: RecordingRequest? = null
     private var showOverlayDialog by mutableStateOf(false)
     private var showTimerDialog by mutableStateOf(false)
+    private var showInfoDialog by mutableStateOf(false)
+    /** 플로팅 컨트롤에서 연 창이면 닫을 때 녹화 중이던 화면으로 돌아감 */
+    private var openedFromOverlay = false
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> afterPermissions() }
@@ -74,8 +79,13 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             AppTheme {
-                MainScreen(onStartRecording = ::startFlow, onOpenTimer = { showTimerDialog = true })
-                if (showTimerDialog) LiveTimerDialog(onDismiss = { showTimerDialog = false })
+                MainScreen(
+                    onStartRecording = ::startFlow,
+                    onOpenTimer = { openedFromOverlay = false; showTimerDialog = true },
+                    onOpenInfo = { openedFromOverlay = false; showInfoDialog = true },
+                )
+                if (showTimerDialog) LiveTimerDialog(onDismiss = { showTimerDialog = false; returnToRecordingIfNeeded() })
+                if (showInfoDialog) LiveInfoDialog(onDismiss = { showInfoDialog = false; returnToRecordingIfNeeded() })
                 if (showOverlayDialog) {
                     AlertDialog(
                         onDismissRequest = { showOverlayDialog = false; requestProjection() },
@@ -104,14 +114,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_OPEN_TIMER, false) == true) {
+        intent ?: return
+        val fromOverlay = intent.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
+        intent.removeExtra(EXTRA_FROM_OVERLAY)
+        if (intent.getBooleanExtra(EXTRA_OPEN_TIMER, false)) {
             intent.removeExtra(EXTRA_OPEN_TIMER)
+            openedFromOverlay = fromOverlay
             showTimerDialog = true
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_INFO, false)) {
+            intent.removeExtra(EXTRA_OPEN_INFO)
+            openedFromOverlay = fromOverlay
+            showInfoDialog = true
+        }
+    }
+
+    private fun returnToRecordingIfNeeded() {
+        if (openedFromOverlay && !showTimerDialog && !showInfoDialog) {
+            openedFromOverlay = false
+            moveTaskToBack(true)
         }
     }
 
     companion object {
         const val EXTRA_OPEN_TIMER = "openTimer"
+        const val EXTRA_OPEN_INFO = "openInfo"
+        const val EXTRA_FROM_OVERLAY = "fromOverlay"
     }
 
     /** 1) 권한 → 2) 오버레이 → 3) 화면 캡처 동의 → 4) 서비스 시작 */
@@ -146,6 +174,10 @@ class MainActivity : ComponentActivity() {
     private fun requestProjection() {
         if (pending == null) return
         val mpm = getSystemService(MediaProjectionManager::class.java)
-        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        // Android 14+: 기본 디스플레이(전체 화면) 공유로 요청 → '앱 하나 공유' 대신 전체 화면이 선택됨
+        val intent = if (Build.VERSION.SDK_INT >= 34)
+            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        else mpm.createScreenCaptureIntent()
+        projectionLauncher.launch(intent)
     }
 }

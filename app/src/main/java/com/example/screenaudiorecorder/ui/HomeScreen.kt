@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,7 +52,7 @@ import com.example.screenaudiorecorder.service.OutputSaver
 import com.example.screenaudiorecorder.service.RecordingService
 
 @Composable
-fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSettings: () -> Unit, onOpenTimer: () -> Unit) {
+fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSettings: () -> Unit, onOpenTimer: () -> Unit, onOpenInfo: () -> Unit) {
     val status by RecorderState.status.collectAsState()
     val elapsed by RecorderState.elapsedMs.collectAsState()
     val settings by SettingsRepository.state.collectAsState()
@@ -61,7 +64,7 @@ fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSet
     ) {
         Text("화면·오디오 녹화", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
 
-        if (active) StatusCard(status, elapsed, onOpenTimer)
+        if (active) StatusCard(status, elapsed, onOpenTimer, onOpenInfo)
         (status as? RecStatus.Saved)?.let {
             Text("✓ '${it.name}' 저장 완료", color = MaterialTheme.colorScheme.primary)
         }
@@ -109,9 +112,11 @@ fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSet
 }
 
 @Composable
-private fun StatusCard(status: RecStatus, elapsed: Long, onOpenTimer: () -> Unit) {
+private fun StatusCard(status: RecStatus, elapsed: Long, onOpenTimer: () -> Unit, onOpenInfo: () -> Unit) {
     val ctx = LocalContext.current
     val limit by RecorderState.limitMs.collectAsState()
+    val info by RecorderState.info.collectAsState()
+    val settings by SettingsRepository.state.collectAsState()
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -128,6 +133,12 @@ private fun StatusCard(status: RecStatus, elapsed: Long, onOpenTimer: () -> Unit
                     else -> "저장 중…"
                 }
                 Text(label, style = MaterialTheme.typography.titleMedium)
+                if (info.name.isNotEmpty()) {
+                    Text(
+                        info.name + if (info.tags.isNotEmpty()) "  " + info.tags.joinToString(" ") { "#$it" } else "",
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    )
+                }
                 Text(
                     RecordingService.formatElapsed(elapsed),
                     fontFamily = FontFamily.Monospace, fontSize = 32.sp, fontWeight = FontWeight.Bold,
@@ -140,6 +151,19 @@ private fun StatusCard(status: RecStatus, elapsed: Long, onOpenTimer: () -> Unit
                             if (limit > 0) "${RecordingService.formatElapsed((limit - elapsed).coerceAtLeast(0))} 후 자동 종료 · 변경"
                             else "자동 종료 타이머 설정"
                         )
+                    }
+                    TextButton(onClick = onOpenInfo, contentPadding = PaddingValues(0.dp)) {
+                        Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("파일명·태그·썸네일 변경")
+                    }
+                    TextButton(
+                        onClick = { SettingsRepository.update(ctx) { it.copy(showOverlay = !it.showOverlay) } },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Icon(if (settings.showOverlay) Icons.Default.VisibilityOff else Icons.Default.Visibility, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (settings.showOverlay) "플로팅 컨트롤 숨기기" else "플로팅 컨트롤 보이기")
                     }
                 }
             }

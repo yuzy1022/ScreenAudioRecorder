@@ -70,38 +70,13 @@ import java.io.File
 @Composable
 fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingRequest) -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember { mutableStateOf(RecordingService.defaultName(mode)) }
-    var tagInput by remember { mutableStateOf("") }
-    val tags = remember { mutableStateListOf<String>() }
+    val tagState = remember { TagEditorState() }
     var thumbPath by remember { mutableStateOf<String?>(null) }
     var maxMin by remember { mutableStateOf(SettingsRepository.get(ctx).maxDurationMin) }
     var showMaxDialog by remember { mutableStateOf(false) }
-    val thumb by rememberBitmap(thumbPath)
-    val library by RecordingLibrary.items.collectAsState()
     val settings by SettingsRepository.state.collectAsState()
-    val knownTags = remember(library) { library.flatMap { it.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            // 서비스에서도 읽을 수 있도록 앱 캐시로 복사
-            val path = withContext(Dispatchers.IO) {
-                runCatching {
-                    val f = File(ctx.cacheDir, "thumb_${System.currentTimeMillis()}.img")
-                    ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
-                    f.absolutePath
-                }.getOrNull()
-            }
-            thumbPath?.let { File(it).delete() }
-            thumbPath = path
-        }
-    }
-
-    fun commitTags() {
-        parseTags(tagInput).forEach { if (it !in tags) tags.add(it) }
-        tagInput = ""
-    }
 
     ModalBottomSheet(onDismissRequest = { thumbPath?.let { File(it).delete() }; onDismiss() }, sheetState = sheetState) {
         Column(
@@ -120,60 +95,15 @@ fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingR
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
 
-            OutlinedTextField(
-                value = tagInput,
-                onValueChange = { v -> if (v.endsWith(",") || v.endsWith(" ")) { tagInput = v; commitTags() } else tagInput = v },
-                label = { Text("태그 (쉼표 또는 엔터로 추가)") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commitTags() }),
-            )
-            if (tags.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tags.forEach { t ->
-                        InputChip(
-                            selected = true, onClick = { tags.remove(t) }, label = { Text("#$t") },
-                            trailingIcon = { Icon(Icons.Default.Close, "삭제", Modifier.size(16.dp)) },
-                        )
-                    }
-                }
-            }
-            val suggestions = knownTags.filter { it !in tags }.take(10)
-            if (suggestions.isNotEmpty()) {
-                Text("최근 사용한 태그", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    suggestions.forEach { t -> AssistChip(onClick = { tags.add(t) }, label = { Text("#$t") }) }
-                }
-            }
+            TagEditor(tagState)
 
-            Text("썸네일", style = MaterialTheme.typography.labelLarge)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(width = 128.dp, height = 96.dp).clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val bmp = thumb
-                    if (bmp != null) {
-                        Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-                    } else {
-                        Icon(Icons.Default.AddPhotoAlternate, "이미지 선택", Modifier.size(36.dp))
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (thumbPath != null) "선택한 이미지를 썸네일(커버 이미지)로 저장합니다."
-                        else if (mode == RecordMode.SCREEN) "선택하지 않으면 영상의 첫 장면을 사용합니다."
-                        else "선택하지 않으면 썸네일 없이 저장합니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (thumbPath != null) {
-                        TextButton(onClick = { thumbPath?.let { File(it).delete() }; thumbPath = null }) { Text("썸네일 제거") }
-                    }
-                }
-            }
+            ThumbnailPicker(
+                thumbPath = thumbPath,
+                emptyHint = if (mode == RecordMode.SCREEN) "선택하지 않으면 영상의 첫 장면을 사용합니다."
+                else "선택하지 않으면 썸네일 없이 저장합니다.",
+                onPicked = { path -> thumbPath?.let { File(it).delete() }; thumbPath = path },
+                onRemove = { thumbPath?.let { File(it).delete() }; thumbPath = null },
+            )
 
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -198,12 +128,12 @@ fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingR
 
             Button(
                 onClick = {
-                    commitTags()
+                    tagState.commit()
                     onStart(
                         RecordingRequest(
                             mode = mode,
                             fileName = name.ifBlank { RecordingService.defaultName(mode) },
-                            tags = tags.toList(),
+                            tags = tagState.tags.toList(),
                             thumbPath = thumbPath,
                             maxDurationMin = maxMin,
                         )

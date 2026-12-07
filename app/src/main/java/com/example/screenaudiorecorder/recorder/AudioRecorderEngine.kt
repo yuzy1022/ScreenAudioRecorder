@@ -11,8 +11,9 @@ class AudioRecorderEngine(
     projection: MediaProjection?,
     private val settings: RecorderSettings,
     outFile: File,
-    private val title: String,
-    private val comment: String,
+    /** 저장 시점의 제목/태그 (녹화 중 변경될 수 있어 종료 시 읽음) */
+    private val title: () -> String,
+    private val comment: () -> String,
 ) : RecorderEngine {
     override val warning: String? = null
 
@@ -30,7 +31,7 @@ class AudioRecorderEngine(
     override fun stop(): Boolean {
         pipeline.stop()
         return if (muxer != null) muxer.stop() else {
-            wav?.close(title, comment)
+            wav?.close(title(), comment())
             true
         }
     }

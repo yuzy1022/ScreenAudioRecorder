@@ -44,6 +44,15 @@ import com.example.screenaudiorecorder.recorder.AudioRecorderEngine
 import com.example.screenaudiorecorder.recorder.Mp4MetadataWriter
 import com.example.screenaudiorecorder.recorder.RecorderEngine
 import com.example.screenaudiorecorder.recorder.ScreenRecorderEngine
+import com.example.screenaudiorecorder.data.RecordingInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -59,10 +68,15 @@ class RecordingService : Service() {
     private var overlay: RecordingOverlay? = null
     private lateinit var settings: RecorderSettings
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var overlaySettingJob: Job? = null
+
     private var mode = RecordMode.SCREEN
-    private var fileName = ""
-    private var tags: List<String> = emptyList()
-    private var thumbPath: String? = null
+    // 녹화 중에도 변경 가능 (저장 스레드에서 읽으므로 volatile)
+    @Volatile private var fileName = ""
+    @Volatile private var tags: List<String> = emptyList()
+    @Volatile private var thumbPath: String? = null
+    private var countdownRemaining = 0
     private var tmpFile: File? = null
 
     private var startNs = 0L
@@ -88,6 +102,7 @@ class RecordingService : Service() {
             ACTION_STOP -> stopRecording()
             ACTION_SET_LIMIT -> setLimit(intent.getLongExtra(EXTRA_LIMIT_MS, 0))
             ACTION_EXTEND -> extendLimit(intent.getLongExtra(EXTRA_LIMIT_MS, 10 * 60_000L))
+            ACTION_UPDATE_INFO -> updateInfo(intent)
         }
         return START_NOT_STICKY
     }
@@ -101,6 +116,7 @@ class RecordingService : Service() {
         fileName = OutputSaver.sanitize(intent.getStringExtra(EXTRA_NAME) ?: defaultName(mode))
         tags = intent.getStringArrayListExtra(EXTRA_TAGS) ?: arrayListOf()
         thumbPath = intent.getStringExtra(EXTRA_THUMB_PATH)
+        publishInfo()
         RecorderState.limitMs.value = intent.getIntExtra(EXTRA_MAX_MIN, 0).coerceAtLeast(0) * 60_000L
 
         // Android 14+: getMediaProjection 전에 mediaProjection 타입 포그라운드 서비스여야 함
@@ -131,36 +147,91 @@ class RecordingService : Service() {
             }
         }, handler)
 
-        if (settings.showOverlay && Settings.canDrawOverlays(this)) {
-            overlay = RecordingOverlay(
-                this,
-                onTogglePause = { if (paused) resume() else pause() },
-                onStop = { stopRecording() },
-                onTimer = { openTimerDialog() },
-            )
-                .also { it.show() }
+        // 설정의 '플로팅 컨트롤 표시'를 녹화 중에도 즉시 반영
+        overlaySettingJob = scope.launch {
+            SettingsRepository.state.map { it.showOverlay }.distinctUntilChanged().collect { setOverlayVisible(it) }
         }
         countdown(settings.countdownSec)
     }
 
-    /** 플로팅 컨트롤의 타이머 버튼 → 앱의 자동 종료 설정 창 열기 */
-    private fun openTimerDialog() {
+    private fun setOverlayVisible(visible: Boolean) {
+        if (stopping) return
+        if (!visible || !Settings.canDrawOverlays(this)) {
+            overlay?.remove(); overlay = null
+            return
+        }
+        if (overlay != null) return
+        val o = RecordingOverlay(
+            this,
+            onTogglePause = { if (paused) resume() else pause() },
+            onStop = { stopRecording() },
+            onTimer = { openAppDialog(MainActivity.EXTRA_OPEN_TIMER) },
+            onEdit = { openAppDialog(MainActivity.EXTRA_OPEN_INFO) },
+        )
+        o.show()
+        if (recording) {
+            o.setRecording()
+            o.setPaused(paused)
+            val ms = elapsedMs()
+            o.setTime(formatElapsed(ms))
+            val limit = RecorderState.limitMs.value
+            o.setRemaining(if (limit > 0) formatElapsed((limit - ms).coerceAtLeast(0)) else null)
+        } else if (countdownRemaining > 0) {
+            o.showCountdown(countdownRemaining)
+        }
+        overlay = o
+    }
+
+    /** 플로팅 컨트롤 버튼 → 앱의 설정 창(자동 종료 타이머 / 파일 정보 편집) 열기 */
+    private fun openAppDialog(extra: String) {
         runCatching {
             startActivity(
                 Intent(this, MainActivity::class.java)
-                    .putExtra(MainActivity.EXTRA_OPEN_TIMER, true)
+                    .putExtra(extra, true)
+                    .putExtra(MainActivity.EXTRA_FROM_OVERLAY, true)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             )
         }
     }
 
+    // ---------------------------------------------------------------- info
+
+    private fun publishInfo() {
+        RecorderState.info.value = RecordingInfo(fileName, tags, thumbPath)
+    }
+
+    /** 녹화 중 파일명 / 태그 / 썸네일 변경 */
+    private fun updateInfo(intent: Intent) {
+        if (stopping || (!recording && RecorderState.status.value !is RecStatus.Countdown)) {
+            // 이미 저장 단계: 새로 고른 썸네일 임시 파일만 정리
+            intent.getStringExtra(EXTRA_THUMB_PATH)?.takeIf { it != thumbPath }?.let { File(it).delete() }
+            return
+        }
+        intent.getStringExtra(EXTRA_NAME)?.let { n ->
+            fileName = OutputSaver.sanitize(n.ifBlank { defaultName(mode) })
+        }
+        intent.getStringArrayListExtra(EXTRA_TAGS)?.let { tags = it.toList() }
+        if (intent.getBooleanExtra(EXTRA_THUMB_SET, false)) {
+            val newPath = intent.getStringExtra(EXTRA_THUMB_PATH)
+            if (newPath != thumbPath) {
+                thumbPath?.let { File(it).delete() }
+                thumbPath = newPath
+            }
+        }
+        publishInfo()
+        lastNotifiedSec = -1
+        notifyProgress()
+    }
+
     private fun countdown(remaining: Int) {
         if (stopping) return
         if (remaining <= 0) {
+            countdownRemaining = 0
             overlay?.setRecording()
             beginRecording()
             return
         }
+        countdownRemaining = remaining
         RecorderState.status.value = RecStatus.Countdown(mode, remaining)
         overlay?.showCountdown(remaining)
         handler.postDelayed({ countdown(remaining - 1) }, 1000)
@@ -177,7 +248,7 @@ class RecordingService : Service() {
                 val e: RecorderEngine = if (mode == RecordMode.SCREEN) {
                     ScreenRecorderEngine(this, mp, settings, out)
                 } else {
-                    AudioRecorderEngine(mp, settings, out, fileName, tagComment())
+                    AudioRecorderEngine(mp, settings, out, { fileName }, { tagComment() })
                 }
                 e.start()
                 engine = e
@@ -316,6 +387,7 @@ class RecordingService : Service() {
     private fun stopRecording() {
         if (stopping) return
         stopping = true
+        overlaySettingJob?.cancel(); overlaySettingJob = null
         handler.removeCallbacksAndMessages(null)
         stopScreenOffHandling()
         overlay?.remove(); overlay = null
@@ -432,6 +504,7 @@ class RecordingService : Service() {
     }
 
     private fun fail(message: String) {
+        overlaySettingJob?.cancel(); overlaySettingJob = null
         handler.removeCallbacksAndMessages(null)
         stopScreenOffHandling()
         overlay?.remove(); overlay = null
@@ -447,11 +520,13 @@ class RecordingService : Service() {
         stopping = false
         RecorderState.limitMs.value = 0
         RecorderState.elapsedMs.value = 0
+        RecorderState.info.value = RecordingInfo()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        scope.cancel()
         handler.removeCallbacksAndMessages(null)
         stopScreenOffHandling()
         overlay?.remove()
@@ -537,6 +612,7 @@ class RecordingService : Service() {
         const val ACTION_STOP = "rec.STOP"
         const val ACTION_SET_LIMIT = "rec.SET_LIMIT"
         const val ACTION_EXTEND = "rec.EXTEND"
+        const val ACTION_UPDATE_INFO = "rec.UPDATE_INFO"
         private const val EXTRA_LIMIT_MS = "limitMs"
         private const val EXTRA_MAX_MIN = "maxMin"
 
@@ -546,6 +622,7 @@ class RecordingService : Service() {
         private const val EXTRA_NAME = "name"
         private const val EXTRA_TAGS = "tags"
         private const val EXTRA_THUMB_PATH = "thumbPath"
+        private const val EXTRA_THUMB_SET = "thumbSet"
 
         fun start(
             context: Context, resultCode: Int, data: Intent,
@@ -570,6 +647,18 @@ class RecordingService : Service() {
 
         fun extend(context: Context, byMs: Long) {
             context.startService(Intent(context, RecordingService::class.java).setAction(ACTION_EXTEND).putExtra(EXTRA_LIMIT_MS, byMs))
+        }
+
+        /**
+         * 녹화 중 저장 정보 변경. null 인 항목은 그대로 둔다.
+         * thumbChanged=true 면 thumbPath(null = 썸네일 제거)로 교체하고 이전 임시 파일은 서비스가 삭제한다.
+         */
+        fun updateInfo(context: Context, name: String?, tags: List<String>?, thumbChanged: Boolean, thumbPath: String?) {
+            val i = Intent(context, RecordingService::class.java).setAction(ACTION_UPDATE_INFO)
+            name?.let { i.putExtra(EXTRA_NAME, it) }
+            tags?.let { i.putStringArrayListExtra(EXTRA_TAGS, ArrayList(it)) }
+            if (thumbChanged) i.putExtra(EXTRA_THUMB_SET, true).putExtra(EXTRA_THUMB_PATH, thumbPath)
+            context.startService(i)
         }
 
         fun send(context: Context, action: String) {
