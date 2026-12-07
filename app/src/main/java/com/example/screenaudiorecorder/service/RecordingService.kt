@@ -1,12 +1,15 @@
 package com.example.screenaudiorecorder.service
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -19,6 +22,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -34,6 +38,7 @@ import com.example.screenaudiorecorder.data.RecorderSettings
 import com.example.screenaudiorecorder.data.RecorderState
 import com.example.screenaudiorecorder.data.RecordingEntry
 import com.example.screenaudiorecorder.data.RecordingLibrary
+import com.example.screenaudiorecorder.data.ScreenOffAction
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.recorder.AudioRecorderEngine
 import com.example.screenaudiorecorder.recorder.Mp4MetadataWriter
@@ -68,6 +73,11 @@ class RecordingService : Service() {
     private var stopping = false
     private var lastNotifiedSec = -1L
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    /** 화면 꺼짐으로 자동 일시정지된 상태 (사용자가 직접 일시정지한 경우와 구분) */
+    private var autoPaused = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +86,8 @@ class RecordingService : Service() {
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_STOP -> stopRecording()
+            ACTION_SET_LIMIT -> setLimit(intent.getLongExtra(EXTRA_LIMIT_MS, 0))
+            ACTION_EXTEND -> extendLimit(intent.getLongExtra(EXTRA_LIMIT_MS, 10 * 60_000L))
         }
         return START_NOT_STICKY
     }
@@ -89,6 +101,7 @@ class RecordingService : Service() {
         fileName = OutputSaver.sanitize(intent.getStringExtra(EXTRA_NAME) ?: defaultName(mode))
         tags = intent.getStringArrayListExtra(EXTRA_TAGS) ?: arrayListOf()
         thumbPath = intent.getStringExtra(EXTRA_THUMB_PATH)
+        RecorderState.limitMs.value = intent.getIntExtra(EXTRA_MAX_MIN, 0).coerceAtLeast(0) * 60_000L
 
         // Android 14+: getMediaProjection 전에 mediaProjection 타입 포그라운드 서비스여야 함
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -119,10 +132,26 @@ class RecordingService : Service() {
         }, handler)
 
         if (settings.showOverlay && Settings.canDrawOverlays(this)) {
-            overlay = RecordingOverlay(this, onTogglePause = { if (paused) resume() else pause() }, onStop = { stopRecording() })
+            overlay = RecordingOverlay(
+                this,
+                onTogglePause = { if (paused) resume() else pause() },
+                onStop = { stopRecording() },
+                onTimer = { openTimerDialog() },
+            )
                 .also { it.show() }
         }
         countdown(settings.countdownSec)
+    }
+
+    /** 플로팅 컨트롤의 타이머 버튼 → 앱의 자동 종료 설정 창 열기 */
+    private fun openTimerDialog() {
+        runCatching {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra(MainActivity.EXTRA_OPEN_TIMER, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+        }
     }
 
     private fun countdown(remaining: Int) {
@@ -158,6 +187,7 @@ class RecordingService : Service() {
                     pausedAccumNs = 0
                     paused = false
                     RecorderState.status.value = RecStatus.Recording(mode, false)
+                    startScreenOffHandling()
                     e.warning?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                     tick()
                 }
@@ -166,6 +196,56 @@ class RecordingService : Service() {
                 handler.post { fail("녹화를 시작할 수 없습니다: ${ex.message}") }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- screen off
+
+    private fun startScreenOffHandling() {
+        val action = settings.screenOffAction
+        if (action == ScreenOffAction.CONTINUE) {
+            // 화면이 꺼져도 CPU 가 잠들지 않도록 유지 (녹화가 끝나면 해제)
+            wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ScreenAudioRecorder:recording")
+                .apply { setReferenceCounted(false); acquire(12 * 60 * 60 * 1000L) }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (!recording || stopping) return
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> when (action) {
+                        ScreenOffAction.PAUSE -> if (!paused) { pause(); autoPaused = true }
+                        ScreenOffAction.STOP -> stopRecording()
+                        ScreenOffAction.CONTINUE -> Unit
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        // 잠금 화면이 없으면 바로 재개, 있으면 잠금 해제(USER_PRESENT) 때 재개
+                        if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) autoResume()
+                    }
+                    Intent.ACTION_USER_PRESENT -> autoResume()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiver = receiver
+    }
+
+    private fun autoResume() {
+        if (autoPaused) {
+            autoPaused = false
+            resume()
+        }
+    }
+
+    private fun stopScreenOffHandling() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        autoPaused = false
     }
 
     // ---------------------------------------------------------------- controls
@@ -183,13 +263,33 @@ class RecordingService : Service() {
         if (!recording) return
         val ms = elapsedMs()
         RecorderState.elapsedMs.value = ms
+        val limit = RecorderState.limitMs.value
+        if (limit > 0 && ms >= limit) {
+            Toast.makeText(this, "설정한 최대 녹화 시간에 도달해 녹화를 종료합니다.", Toast.LENGTH_SHORT).show()
+            stopRecording()
+            return
+        }
         overlay?.setTime(formatElapsed(ms))
+        overlay?.setRemaining(if (limit > 0) formatElapsed(limit - ms) else null)
         val sec = ms / 1000
         if (sec != lastNotifiedSec) {
             lastNotifiedSec = sec
             notifyProgress()
         }
         handler.postDelayed(tickRunnable, 250)
+    }
+
+    /** 자동 종료 시점 변경 (녹화 시간 기준 ms, 0 = 끄기) */
+    private fun setLimit(limitMs: Long) {
+        if (!recording && RecorderState.status.value !is RecStatus.Countdown) return
+        RecorderState.limitMs.value = limitMs.coerceAtLeast(0)
+        lastNotifiedSec = -1
+        if (recording) tick() else notifyProgress()
+    }
+
+    private fun extendLimit(byMs: Long) {
+        val cur = RecorderState.limitMs.value
+        setLimit(if (cur > 0) cur + byMs else elapsedMs() + byMs)
     }
 
     private fun pause() {
@@ -204,6 +304,7 @@ class RecordingService : Service() {
 
     private fun resume() {
         if (!recording || !paused) return
+        autoPaused = false
         pausedAccumNs += System.nanoTime() - pauseStartNs
         paused = false
         engine?.resume()
@@ -216,6 +317,7 @@ class RecordingService : Service() {
         if (stopping) return
         stopping = true
         handler.removeCallbacksAndMessages(null)
+        stopScreenOffHandling()
         overlay?.remove(); overlay = null
         val wasRecording = recording
         val durationMs = elapsedMs()
@@ -331,6 +433,7 @@ class RecordingService : Service() {
 
     private fun fail(message: String) {
         handler.removeCallbacksAndMessages(null)
+        stopScreenOffHandling()
         overlay?.remove(); overlay = null
         recording = false
         runCatching { engine?.stop() }
@@ -342,6 +445,7 @@ class RecordingService : Service() {
 
     private fun finishService() {
         stopping = false
+        RecorderState.limitMs.value = 0
         RecorderState.elapsedMs.value = 0
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -349,6 +453,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        stopScreenOffHandling()
         overlay?.remove()
         worker.shutdown()
         super.onDestroy()
@@ -387,6 +492,9 @@ class RecordingService : Service() {
             if (paused) b.addAction(R.drawable.ic_play, "재개", actionIntent(ACTION_RESUME, 2))
             else b.addAction(R.drawable.ic_pause, "일시정지", actionIntent(ACTION_PAUSE, 1))
             b.addAction(R.drawable.ic_stop, "정지", actionIntent(ACTION_STOP, 3))
+            if (RecorderState.limitMs.value > 0) {
+                b.addAction(R.drawable.ic_timer, "+10분", actionIntent(ACTION_EXTEND, 4))
+            }
         } else if (!stopping) {
             b.addAction(R.drawable.ic_stop, "취소", actionIntent(ACTION_STOP, 3))
         }
@@ -396,7 +504,12 @@ class RecordingService : Service() {
     private fun notifyProgress() {
         if (!recording) return
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildNotification("$fileName · ${formatElapsed(elapsedMs())}"))
+            .notify(NOTIF_ID, buildNotification("$fileName · ${formatElapsed(elapsedMs())}" + remainingText()))
+    }
+
+    private fun remainingText(): String {
+        val limit = RecorderState.limitMs.value
+        return if (limit > 0) " · ${formatElapsed((limit - elapsedMs()).coerceAtLeast(0))} 후 자동 종료" else ""
     }
 
     private fun notifyDone(entry: RecordingEntry) {
@@ -422,6 +535,10 @@ class RecordingService : Service() {
         const val ACTION_PAUSE = "rec.PAUSE"
         const val ACTION_RESUME = "rec.RESUME"
         const val ACTION_STOP = "rec.STOP"
+        const val ACTION_SET_LIMIT = "rec.SET_LIMIT"
+        const val ACTION_EXTEND = "rec.EXTEND"
+        private const val EXTRA_LIMIT_MS = "limitMs"
+        private const val EXTRA_MAX_MIN = "maxMin"
 
         private const val EXTRA_RESULT_CODE = "resultCode"
         private const val EXTRA_RESULT_DATA = "resultData"
@@ -432,7 +549,7 @@ class RecordingService : Service() {
 
         fun start(
             context: Context, resultCode: Int, data: Intent,
-            mode: RecordMode, name: String, tags: List<String>, thumbPath: String?,
+            mode: RecordMode, name: String, tags: List<String>, thumbPath: String?, maxDurationMin: Int,
         ) {
             val i = Intent(context, RecordingService::class.java).setAction(ACTION_START)
                 .putExtra(EXTRA_RESULT_CODE, resultCode)
@@ -441,8 +558,18 @@ class RecordingService : Service() {
                 .putExtra(EXTRA_NAME, name)
                 .putStringArrayListExtra(EXTRA_TAGS, ArrayList(tags))
                 .putExtra(EXTRA_THUMB_PATH, thumbPath)
+                .putExtra(EXTRA_MAX_MIN, maxDurationMin)
             RecorderState.status.value = RecStatus.Countdown(mode, 0)
             ContextCompat.startForegroundService(context, i)
+        }
+
+        /** 녹화 중 자동 종료 시점 변경 (녹화 시간 기준 ms, 0 = 끄기) */
+        fun setLimit(context: Context, limitMs: Long) {
+            context.startService(Intent(context, RecordingService::class.java).setAction(ACTION_SET_LIMIT).putExtra(EXTRA_LIMIT_MS, limitMs))
+        }
+
+        fun extend(context: Context, byMs: Long) {
+            context.startService(Intent(context, RecordingService::class.java).setAction(ACTION_EXTEND).putExtra(EXTRA_LIMIT_MS, byMs))
         }
 
         fun send(context: Context, action: String) {

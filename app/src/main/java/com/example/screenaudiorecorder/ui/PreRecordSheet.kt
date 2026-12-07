@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +76,8 @@ fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingR
     var tagInput by remember { mutableStateOf("") }
     val tags = remember { mutableStateListOf<String>() }
     var thumbPath by remember { mutableStateOf<String?>(null) }
+    var maxMin by remember { mutableStateOf(SettingsRepository.get(ctx).maxDurationMin) }
+    var showMaxDialog by remember { mutableStateOf(false) }
     val thumb by rememberBitmap(thumbPath)
     val library by RecordingLibrary.items.collectAsState()
     val settings by SettingsRepository.state.collectAsState()
@@ -172,6 +175,27 @@ fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingR
                 }
             }
 
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { showMaxDialog = true }.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Timer, null)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("자동 종료 (최대 녹화 시간)", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (maxMin > 0) "녹화 ${durationLabel(maxMin)} 후 자동 종료 · 녹화 중에도 변경 가능" else "제한 없음",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text("변경", color = MaterialTheme.colorScheme.primary)
+            }
+            if (showMaxDialog) {
+                MaxDurationDialog("자동 종료", maxMin, onConfirm = { maxMin = it }, onDismiss = { showMaxDialog = false })
+            }
+
             Button(
                 onClick = {
                     commitTags()
@@ -181,6 +205,7 @@ fun PreRecordSheet(mode: RecordMode, onDismiss: () -> Unit, onStart: (RecordingR
                             fileName = name.ifBlank { RecordingService.defaultName(mode) },
                             tags = tags.toList(),
                             thumbPath = thumbPath,
+                            maxDurationMin = maxMin,
                         )
                     )
                 },

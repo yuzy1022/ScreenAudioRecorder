@@ -21,6 +21,12 @@ enum class AudioFileFormat(val label: String, val ext: String, val mime: String)
     WAV("WAV 무손실 (.wav)", "wav", "audio/x-wav"),
 }
 
+enum class ScreenOffAction(val label: String) {
+    CONTINUE("계속 녹화"),
+    PAUSE("일시정지 (화면 잠금 해제 시 재개)"),
+    STOP("녹화 정지 후 저장"),
+}
+
 data class RecorderSettings(
     /** 짧은 변 기준 해상도(px). 0 = 기기 원본 해상도 */
     val resolution: Int = 1080,
@@ -40,6 +46,10 @@ data class RecorderSettings(
     val showOverlay: Boolean = true,
     val countdownSec: Int = 3,
     val saveThumbnailFile: Boolean = false,
+    /** 녹화 중 화면이 꺼졌을 때 동작 */
+    val screenOffAction: ScreenOffAction = ScreenOffAction.CONTINUE,
+    /** 기본 최대 녹화 시간(분). 0 = 제한 없음. 녹화 시간이 이 값에 도달하면 자동 종료 */
+    val maxDurationMin: Int = 0,
 )
 
 /** SharedPreferences 기반 설정 저장소 */
@@ -73,6 +83,8 @@ object SettingsRepository {
             showOverlay = p.getBoolean("showOverlay", d.showOverlay),
             countdownSec = p.getInt("countdownSec", d.countdownSec),
             saveThumbnailFile = p.getBoolean("saveThumbnailFile", d.saveThumbnailFile),
+            screenOffAction = enumOr(p.getString("screenOffAction", null), d.screenOffAction),
+            maxDurationMin = p.getInt("maxDurationMin", d.maxDurationMin),
         )
         loaded = true
     }
@@ -96,6 +108,8 @@ object SettingsRepository {
             .putBoolean("showOverlay", s.showOverlay)
             .putInt("countdownSec", s.countdownSec)
             .putBoolean("saveThumbnailFile", s.saveThumbnailFile)
+            .putString("screenOffAction", s.screenOffAction.name)
+            .putInt("maxDurationMin", s.maxDurationMin)
             .apply()
     }
 

@@ -26,6 +26,7 @@ class RecordingOverlay(
     private val context: Context,
     private val onTogglePause: () -> Unit,
     private val onStop: () -> Unit,
+    private val onTimer: () -> Unit,
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val density = context.resources.displayMetrics.density
@@ -34,6 +35,8 @@ class RecordingOverlay(
     private val root = LinearLayout(context)
     private val dot = View(context)
     private val timeText = TextView(context)
+    private val remainText = TextView(context)
+    private val timerBtn = ImageView(context)
     private val pauseBtn = ImageView(context)
     private val stopBtn = ImageView(context)
     private var blink: ObjectAnimator? = null
@@ -69,10 +72,18 @@ class RecordingOverlay(
         timeText.textSize = 16f
         timeText.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         timeText.text = "00:00"
-        root.addView(timeText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply {
+        // 녹화 시간 + (자동 종료 설정 시) 남은 시간
+        val timeCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+        timeCol.addView(timeText)
+        remainText.setTextColor(Color.rgb(255, 213, 79))
+        remainText.textSize = 11f
+        remainText.typeface = Typeface.MONOSPACE
+        remainText.visibility = View.GONE
+        timeCol.addView(remainText)
+        root.addView(timeCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply {
             marginEnd = dp(6)
         })
-        timeText.gravity = Gravity.CENTER_VERTICAL
+        timeCol.setOnClickListener(null)
 
         fun styleButton(v: ImageView, icon: Int, bg: Int) {
             v.setImageResource(icon)
@@ -81,6 +92,10 @@ class RecordingOverlay(
         }
         styleButton(pauseBtn, R.drawable.ic_pause, Color.argb(255, 66, 66, 66))
         styleButton(stopBtn, R.drawable.ic_stop, Color.rgb(229, 57, 53))
+        styleButton(timerBtn, R.drawable.ic_timer, Color.argb(255, 66, 66, 66))
+        root.addView(timerBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4) })
+        timerBtn.setOnClickListener { onTimer() }
+        timerBtn.contentDescription = "자동 종료 타이머"
         root.addView(pauseBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4) })
         root.addView(stopBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(6) })
         pauseBtn.setOnClickListener { onTogglePause() }
@@ -89,7 +104,7 @@ class RecordingOverlay(
         stopBtn.contentDescription = "정지"
 
         installDrag(root)
-        installDrag(timeText)
+        installDrag(timeCol)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -123,6 +138,7 @@ class RecordingOverlay(
         val vis = if (collapsed) View.GONE else View.VISIBLE
         pauseBtn.visibility = vis
         stopBtn.visibility = vis
+        timerBtn.visibility = vis
     }
 
     fun show() {
@@ -132,6 +148,7 @@ class RecordingOverlay(
 
     fun showCountdown(n: Int) {
         pauseBtn.visibility = View.GONE
+        timerBtn.visibility = View.GONE
         stopBtn.visibility = View.VISIBLE
         dot.visibility = View.GONE
         timeText.textSize = 22f
@@ -141,12 +158,22 @@ class RecordingOverlay(
     fun setRecording() {
         dot.visibility = View.VISIBLE
         timeText.textSize = 16f
-        if (!collapsed) { pauseBtn.visibility = View.VISIBLE; stopBtn.visibility = View.VISIBLE }
+        if (!collapsed) { pauseBtn.visibility = View.VISIBLE; stopBtn.visibility = View.VISIBLE; timerBtn.visibility = View.VISIBLE }
         setPaused(false)
     }
 
     fun setTime(text: String) {
         timeText.text = text
+    }
+
+    /** 자동 종료까지 남은 시간 (null 이면 숨김) */
+    fun setRemaining(text: String?) {
+        if (text == null) {
+            remainText.visibility = View.GONE
+        } else {
+            remainText.visibility = View.VISIBLE
+            remainText.text = "⏱ $text"
+        }
     }
 
     fun setPaused(paused: Boolean) {

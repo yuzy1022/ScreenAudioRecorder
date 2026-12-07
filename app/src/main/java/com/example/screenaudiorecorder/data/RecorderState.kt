@@ -15,6 +15,8 @@ sealed interface RecStatus {
 object RecorderState {
     val status = MutableStateFlow<RecStatus>(RecStatus.Idle)
     val elapsedMs = MutableStateFlow(0L)
+    /** 자동 종료 시점(녹화 시간 기준, ms). 0 = 제한 없음. 녹화 중에도 변경 가능 */
+    val limitMs = MutableStateFlow(0L)
     val isActive: Boolean
         get() = when (status.value) {
             is RecStatus.Countdown, is RecStatus.Recording, RecStatus.Saving -> true

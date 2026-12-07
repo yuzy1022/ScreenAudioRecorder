@@ -36,6 +36,7 @@ import com.example.screenaudiorecorder.data.AudioFileFormat
 import com.example.screenaudiorecorder.data.AudioSource
 import com.example.screenaudiorecorder.data.RecordMode
 import com.example.screenaudiorecorder.data.RecorderSettings
+import com.example.screenaudiorecorder.data.ScreenOffAction
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.service.OutputSaver
 
@@ -90,6 +91,18 @@ fun SettingsScreen(modifier: Modifier) {
 
         Section("녹화 중")
         SwitchRow("플로팅 컨트롤 표시", "화면 위에 녹화 시간과 일시정지/정지 버튼 표시 (녹화 영상에도 보입니다)", s.showOverlay) { v -> set { it.copy(showOverlay = v) } }
+        ChoiceRow("화면이 꺼지면", s.screenOffAction, ScreenOffAction.entries.map { it to it.label }) { v -> set { it.copy(screenOffAction = v) } }
+        Text(
+            "‘계속 녹화’는 화면이 꺼져도 CPU를 깨워 두고 소리를 계속 녹음합니다. 화면 녹화는 꺼져 있는 동안 마지막 화면이 멈춘 채로 기록됩니다. " +
+                "일부 기기/Android 버전은 보안 정책상 화면이 잠기면 시스템이 화면 캡처를 종료할 수 있으며, 이때는 그 시점까지 자동 저장됩니다.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+        var showMax by remember { mutableStateOf(false) }
+        RowBase("최대 녹화 시간 (자동 종료)", durationLabel(s.maxDurationMin) + " — 녹화 준비 화면과 녹화 중에도 변경 가능", { showMax = true })
+        if (showMax) {
+            MaxDurationDialog("최대 녹화 시간", s.maxDurationMin, onConfirm = { v -> set { it.copy(maxDurationMin = v) } }, onDismiss = { showMax = false })
+        }
         ChoiceRow("시작 카운트다운", s.countdownSec, listOf(0 to "없음", 3 to "3초", 5 to "5초", 10 to "10초")) { v -> set { it.copy(countdownSec = v) } }
         Text("", Modifier.padding(16.dp))
     }

@@ -3,6 +3,7 @@ package com.example.screenaudiorecorder.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,7 +49,7 @@ import com.example.screenaudiorecorder.service.OutputSaver
 import com.example.screenaudiorecorder.service.RecordingService
 
 @Composable
-fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSettings: () -> Unit) {
+fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSettings: () -> Unit, onOpenTimer: () -> Unit) {
     val status by RecorderState.status.collectAsState()
     val elapsed by RecorderState.elapsedMs.collectAsState()
     val settings by SettingsRepository.state.collectAsState()
@@ -59,7 +61,7 @@ fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSet
     ) {
         Text("화면·오디오 녹화", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
 
-        if (active) StatusCard(status, elapsed)
+        if (active) StatusCard(status, elapsed, onOpenTimer)
         (status as? RecStatus.Saved)?.let {
             Text("✓ '${it.name}' 저장 완료", color = MaterialTheme.colorScheme.primary)
         }
@@ -84,6 +86,10 @@ fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSet
             enabled = !active,
             onClick = { onSelectMode(RecordMode.AUDIO) },
         )
+        if (settings.maxDurationMin > 0) {
+            Text("⏱ 최대 녹화 시간 ${durationLabel(settings.maxDurationMin)} (녹화 시작 전·녹화 중 변경 가능)",
+                style = MaterialTheme.typography.bodySmall)
+        }
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -103,8 +109,9 @@ fun HomeScreen(modifier: Modifier, onSelectMode: (RecordMode) -> Unit, onOpenSet
 }
 
 @Composable
-private fun StatusCard(status: RecStatus, elapsed: Long) {
+private fun StatusCard(status: RecStatus, elapsed: Long, onOpenTimer: () -> Unit) {
     val ctx = LocalContext.current
+    val limit by RecorderState.limitMs.collectAsState()
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -125,6 +132,16 @@ private fun StatusCard(status: RecStatus, elapsed: Long) {
                     RecordingService.formatElapsed(elapsed),
                     fontFamily = FontFamily.Monospace, fontSize = 32.sp, fontWeight = FontWeight.Bold,
                 )
+                if (status is RecStatus.Recording || status is RecStatus.Countdown) {
+                    TextButton(onClick = onOpenTimer, contentPadding = PaddingValues(0.dp)) {
+                        Icon(Icons.Default.Timer, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (limit > 0) "${RecordingService.formatElapsed((limit - elapsed).coerceAtLeast(0))} 후 자동 종료 · 변경"
+                            else "자동 종료 타이머 설정"
+                        )
+                    }
+                }
             }
             when (status) {
                 is RecStatus.Recording -> {

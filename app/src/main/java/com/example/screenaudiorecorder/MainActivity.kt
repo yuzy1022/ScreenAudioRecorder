@@ -27,6 +27,7 @@ import com.example.screenaudiorecorder.data.RecordingLibrary
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.service.RecordingService
 import com.example.screenaudiorecorder.ui.AppTheme
+import com.example.screenaudiorecorder.ui.LiveTimerDialog
 import com.example.screenaudiorecorder.ui.MainScreen
 
 /** 녹화 시작 전에 사용자가 지정한 정보 */
@@ -35,12 +36,14 @@ data class RecordingRequest(
     val fileName: String,
     val tags: List<String>,
     val thumbPath: String?,
+    val maxDurationMin: Int,
 )
 
 class MainActivity : ComponentActivity() {
 
     private var pending: RecordingRequest? = null
     private var showOverlayDialog by mutableStateOf(false)
+    private var showTimerDialog by mutableStateOf(false)
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> afterPermissions() }
@@ -54,7 +57,7 @@ class MainActivity : ComponentActivity() {
             pending = null
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null && req != null) {
-                RecordingService.start(this, result.resultCode, data, req.mode, req.fileName, req.tags, req.thumbPath)
+                RecordingService.start(this, result.resultCode, data, req.mode, req.fileName, req.tags, req.thumbPath, req.maxDurationMin)
                 if (SettingsRepository.get(this).showOverlay && Settings.canDrawOverlays(this)) {
                     moveTaskToBack(true) // 녹화할 화면으로 돌아가기
                 }
@@ -68,9 +71,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         SettingsRepository.load(this)
         RecordingLibrary.load(this)
+        handleIntent(intent)
         setContent {
             AppTheme {
-                MainScreen(onStartRecording = ::startFlow)
+                MainScreen(onStartRecording = ::startFlow, onOpenTimer = { showTimerDialog = true })
+                if (showTimerDialog) LiveTimerDialog(onDismiss = { showTimerDialog = false })
                 if (showOverlayDialog) {
                     AlertDialog(
                         onDismissRequest = { showOverlayDialog = false; requestProjection() },
@@ -91,6 +96,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_TIMER, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_TIMER)
+            showTimerDialog = true
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TIMER = "openTimer"
     }
 
     /** 1) 권한 → 2) 오버레이 → 3) 화면 캡처 동의 → 4) 서비스 시작 */
