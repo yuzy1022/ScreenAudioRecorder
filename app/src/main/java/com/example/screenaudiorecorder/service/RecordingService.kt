@@ -1,0 +1,463 @@
+package com.example.screenaudiorecorder.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.screenaudiorecorder.App
+import com.example.screenaudiorecorder.MainActivity
+import com.example.screenaudiorecorder.R
+import com.example.screenaudiorecorder.data.AudioFileFormat
+import com.example.screenaudiorecorder.data.RecStatus
+import com.example.screenaudiorecorder.data.RecordMode
+import com.example.screenaudiorecorder.data.RecorderSettings
+import com.example.screenaudiorecorder.data.RecorderState
+import com.example.screenaudiorecorder.data.RecordingEntry
+import com.example.screenaudiorecorder.data.RecordingLibrary
+import com.example.screenaudiorecorder.data.SettingsRepository
+import com.example.screenaudiorecorder.recorder.AudioRecorderEngine
+import com.example.screenaudiorecorder.recorder.Mp4MetadataWriter
+import com.example.screenaudiorecorder.recorder.RecorderEngine
+import com.example.screenaudiorecorder.recorder.ScreenRecorderEngine
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class RecordingService : Service() {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    private var projection: MediaProjection? = null
+    private var engine: RecorderEngine? = null
+    private var overlay: RecordingOverlay? = null
+    private lateinit var settings: RecorderSettings
+
+    private var mode = RecordMode.SCREEN
+    private var fileName = ""
+    private var tags: List<String> = emptyList()
+    private var thumbPath: String? = null
+    private var tmpFile: File? = null
+
+    private var startNs = 0L
+    private var pausedAccumNs = 0L
+    private var pauseStartNs = 0L
+    private var paused = false
+    private var recording = false
+    private var stopping = false
+    private var lastNotifiedSec = -1L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> handleStart(intent)
+            ACTION_PAUSE -> pause()
+            ACTION_RESUME -> resume()
+            ACTION_STOP -> stopRecording()
+        }
+        return START_NOT_STICKY
+    }
+
+    // ---------------------------------------------------------------- start
+
+    private fun handleStart(intent: Intent) {
+        if (recording || stopping || projection != null) return
+        settings = SettingsRepository.get(this)
+        mode = RecordMode.valueOf(intent.getStringExtra(EXTRA_MODE) ?: RecordMode.SCREEN.name)
+        fileName = OutputSaver.sanitize(intent.getStringExtra(EXTRA_NAME) ?: defaultName(mode))
+        tags = intent.getStringArrayListExtra(EXTRA_TAGS) ?: arrayListOf()
+        thumbPath = intent.getStringExtra(EXTRA_THUMB_PATH)
+
+        // Android 14+: getMediaProjection 전에 mediaProjection 타입 포그라운드 서비스여야 함
+        var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        try {
+            startForeground(NOTIF_ID, buildNotification("녹화 준비 중…"), fgsType)
+        } catch (e: Exception) {
+            fail("포그라운드 서비스를 시작할 수 없습니다: ${e.message}")
+            return
+        }
+
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        if (data == null) { fail("화면 캡처 권한 정보가 없습니다."); return }
+
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        val mp = try { mpm.getMediaProjection(resultCode, data) } catch (e: Exception) { null }
+        if (mp == null) { fail("화면 캡처를 시작할 수 없습니다."); return }
+        projection = mp
+        mp.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                handler.post { if (recording) stopRecording() }
+            }
+        }, handler)
+
+        if (settings.showOverlay && Settings.canDrawOverlays(this)) {
+            overlay = RecordingOverlay(this, onTogglePause = { if (paused) resume() else pause() }, onStop = { stopRecording() })
+                .also { it.show() }
+        }
+        countdown(settings.countdownSec)
+    }
+
+    private fun countdown(remaining: Int) {
+        if (stopping) return
+        if (remaining <= 0) {
+            overlay?.setRecording()
+            beginRecording()
+            return
+        }
+        RecorderState.status.value = RecStatus.Countdown(mode, remaining)
+        overlay?.showCountdown(remaining)
+        handler.postDelayed({ countdown(remaining - 1) }, 1000)
+    }
+
+    private fun beginRecording() {
+        val mp = projection ?: return
+        val dir = File(cacheDir, "rec").apply { mkdirs() }
+        val ext = if (mode == RecordMode.SCREEN) "mp4" else settings.audioFormat.ext
+        val out = File(dir, "rec_${System.currentTimeMillis()}.$ext")
+        tmpFile = out
+        worker.execute {
+            try {
+                val e: RecorderEngine = if (mode == RecordMode.SCREEN) {
+                    ScreenRecorderEngine(this, mp, settings, out)
+                } else {
+                    AudioRecorderEngine(mp, settings, out, fileName, tagComment())
+                }
+                e.start()
+                engine = e
+                handler.post {
+                    recording = true
+                    startNs = System.nanoTime()
+                    pausedAccumNs = 0
+                    paused = false
+                    RecorderState.status.value = RecStatus.Recording(mode, false)
+                    e.warning?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                    tick()
+                }
+            } catch (ex: Exception) {
+                Log.e(TAG, "start failed", ex)
+                handler.post { fail("녹화를 시작할 수 없습니다: ${ex.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- controls
+
+    private fun elapsedMs(): Long {
+        if (!recording) return 0
+        val now = System.nanoTime()
+        val pausedNow = if (paused) now - pauseStartNs else 0
+        return (now - startNs - pausedAccumNs - pausedNow) / 1_000_000
+    }
+
+    private val tickRunnable = Runnable { tick() }
+
+    private fun tick() {
+        if (!recording) return
+        val ms = elapsedMs()
+        RecorderState.elapsedMs.value = ms
+        overlay?.setTime(formatElapsed(ms))
+        val sec = ms / 1000
+        if (sec != lastNotifiedSec) {
+            lastNotifiedSec = sec
+            notifyProgress()
+        }
+        handler.postDelayed(tickRunnable, 250)
+    }
+
+    private fun pause() {
+        if (!recording || paused) return
+        engine?.pause()
+        pauseStartNs = System.nanoTime()
+        paused = true
+        overlay?.setPaused(true)
+        RecorderState.status.value = RecStatus.Recording(mode, true)
+        notifyProgress()
+    }
+
+    private fun resume() {
+        if (!recording || !paused) return
+        pausedAccumNs += System.nanoTime() - pauseStartNs
+        paused = false
+        engine?.resume()
+        overlay?.setPaused(false)
+        RecorderState.status.value = RecStatus.Recording(mode, false)
+        notifyProgress()
+    }
+
+    private fun stopRecording() {
+        if (stopping) return
+        stopping = true
+        handler.removeCallbacksAndMessages(null)
+        overlay?.remove(); overlay = null
+        val wasRecording = recording
+        val durationMs = elapsedMs()
+        recording = false
+        if (!wasRecording) {
+            // 카운트다운 중 취소
+            cleanup()
+            RecorderState.status.value = RecStatus.Idle
+            finishService()
+            return
+        }
+        RecorderState.status.value = RecStatus.Saving
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification("저장 중…", ongoing = true))
+        worker.execute {
+            val ok = runCatching { engine?.stop() ?: false }.getOrDefault(false)
+            runCatching { projection?.stop() }
+            projection = null
+            try {
+                if (!ok) error("녹화된 데이터가 없습니다.")
+                val entry = finalizeRecording(durationMs)
+                handler.post {
+                    RecorderState.status.value = RecStatus.Saved(entry.name)
+                    notifyDone(entry)
+                    finishService()
+                }
+            } catch (ex: Exception) {
+                Log.e(TAG, "save failed", ex)
+                handler.post { fail("저장 실패: ${ex.message}") }
+            } finally {
+                cleanup()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- save
+
+    private fun tagComment(): String = tags.joinToString(" ") { "#$it" }
+
+    private fun finalizeRecording(elapsed: Long): RecordingEntry {
+        val src = tmpFile ?: error("임시 파일 없음")
+        val thumbJpeg = loadThumbnail(src)
+        val isMp4Container = mode == RecordMode.SCREEN || settings.audioFormat == AudioFileFormat.M4A
+        if (isMp4Container) Mp4MetadataWriter.write(src, fileName, tagComment().ifEmpty { null }, thumbJpeg)
+
+        val duration = runCatching {
+            MediaMetadataRetriever().run {
+                setDataSource(src.absolutePath)
+                val d = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
+                release(); d
+            }
+        }.getOrNull() ?: elapsed
+
+        val (ext, mime) = if (mode == RecordMode.SCREEN) "mp4" to "video/mp4"
+        else settings.audioFormat.ext to settings.audioFormat.mime
+        val uri = OutputSaver.save(this, src, "$fileName.$ext", mime, mode, settings, fileName)
+
+        if (settings.saveThumbnailFile && thumbJpeg != null) {
+            runCatching { OutputSaver.saveSidecarImage(this, thumbJpeg, fileName, mode, settings) }
+        }
+
+        val id = UUID.randomUUID().toString()
+        val libThumb = thumbJpeg?.let { bytes ->
+            File(RecordingLibrary.thumbDir(this), "$id.jpg").also { it.writeBytes(scaleJpeg(bytes, 512) ?: bytes) }
+        }
+        val entry = RecordingEntry(
+            id = id, mode = mode, name = fileName, uri = uri.toString(), mime = mime, tags = tags,
+            thumbPath = libThumb?.absolutePath, durationMs = duration, sizeBytes = src.length(),
+            createdAt = System.currentTimeMillis(),
+        )
+        RecordingLibrary.add(this, entry)
+        return entry
+    }
+
+    /** 사용자가 지정한 썸네일, 없으면 (화면 녹화의 경우) 영상 1초 지점 프레임 */
+    private fun loadThumbnail(src: File): ByteArray? {
+        thumbPath?.let { p ->
+            val f = File(p)
+            if (f.exists()) return scaleJpeg(f.readBytes(), 1024)
+        }
+        if (mode != RecordMode.SCREEN) return null
+        return runCatching {
+            val r = MediaMetadataRetriever()
+            r.setDataSource(src.absolutePath)
+            val bmp = r.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: r.getFrameAtTime(0)
+            r.release()
+            bmp?.let { toJpeg(scaleBitmap(it, 1024)) }
+        }.getOrNull()
+    }
+
+    private fun scaleJpeg(bytes: ByteArray, maxSide: Int): ByteArray? {
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return toJpeg(scaleBitmap(bmp, maxSide))
+    }
+
+    private fun scaleBitmap(bmp: Bitmap, maxSide: Int): Bitmap {
+        val s = maxOf(bmp.width, bmp.height)
+        if (s <= maxSide) return bmp
+        val k = maxSide.toFloat() / s
+        return Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
+    }
+
+    private fun toJpeg(bmp: Bitmap): ByteArray =
+        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+
+    private fun cleanup() {
+        tmpFile?.delete(); tmpFile = null
+        thumbPath?.let { File(it).delete() }
+        runCatching { projection?.stop() }
+        projection = null
+        engine = null
+    }
+
+    private fun fail(message: String) {
+        handler.removeCallbacksAndMessages(null)
+        overlay?.remove(); overlay = null
+        recording = false
+        runCatching { engine?.stop() }
+        cleanup()
+        RecorderState.status.value = RecStatus.Error(message)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        finishService()
+    }
+
+    private fun finishService() {
+        stopping = false
+        RecorderState.elapsedMs.value = 0
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        overlay?.remove()
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- notifications
+
+    private fun actionIntent(action: String, req: Int): PendingIntent =
+        PendingIntent.getService(
+            this, req, Intent(this, RecordingService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+    private fun buildNotification(text: String, ongoing: Boolean = true): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = when {
+            !recording -> if (mode == RecordMode.SCREEN) "화면 녹화" else "오디오 녹음"
+            paused -> "일시정지됨"
+            mode == RecordMode.SCREEN -> "화면 녹화 중"
+            else -> "오디오 녹음 중"
+        }
+        val b = NotificationCompat.Builder(this, App.CHANNEL_RECORDING)
+            .setSmallIcon(R.drawable.ic_notif_record)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(open)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+        if (recording) {
+            if (paused) b.addAction(R.drawable.ic_play, "재개", actionIntent(ACTION_RESUME, 2))
+            else b.addAction(R.drawable.ic_pause, "일시정지", actionIntent(ACTION_PAUSE, 1))
+            b.addAction(R.drawable.ic_stop, "정지", actionIntent(ACTION_STOP, 3))
+        } else if (!stopping) {
+            b.addAction(R.drawable.ic_stop, "취소", actionIntent(ACTION_STOP, 3))
+        }
+        return b.build()
+    }
+
+    private fun notifyProgress() {
+        if (!recording) return
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIF_ID, buildNotification("$fileName · ${formatElapsed(elapsedMs())}"))
+    }
+
+    private fun notifyDone(entry: RecordingEntry) {
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(entry.uri), entry.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(this, 10, view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = NotificationCompat.Builder(this, App.CHANNEL_DONE)
+            .setSmallIcon(R.drawable.ic_notif_record)
+            .setContentTitle("저장 완료")
+            .setContentText("${entry.name} · ${formatElapsed(entry.durationMs)}")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(DONE_NOTIF_ID, n)
+    }
+
+    companion object {
+        private const val TAG = "RecordingService"
+        private const val NOTIF_ID = 1001
+        private const val DONE_NOTIF_ID = 1002
+
+        const val ACTION_START = "rec.START"
+        const val ACTION_PAUSE = "rec.PAUSE"
+        const val ACTION_RESUME = "rec.RESUME"
+        const val ACTION_STOP = "rec.STOP"
+
+        private const val EXTRA_RESULT_CODE = "resultCode"
+        private const val EXTRA_RESULT_DATA = "resultData"
+        private const val EXTRA_MODE = "mode"
+        private const val EXTRA_NAME = "name"
+        private const val EXTRA_TAGS = "tags"
+        private const val EXTRA_THUMB_PATH = "thumbPath"
+
+        fun start(
+            context: Context, resultCode: Int, data: Intent,
+            mode: RecordMode, name: String, tags: List<String>, thumbPath: String?,
+        ) {
+            val i = Intent(context, RecordingService::class.java).setAction(ACTION_START)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_RESULT_DATA, data)
+                .putExtra(EXTRA_MODE, mode.name)
+                .putExtra(EXTRA_NAME, name)
+                .putStringArrayListExtra(EXTRA_TAGS, ArrayList(tags))
+                .putExtra(EXTRA_THUMB_PATH, thumbPath)
+            RecorderState.status.value = RecStatus.Countdown(mode, 0)
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun send(context: Context, action: String) {
+            context.startService(Intent(context, RecordingService::class.java).setAction(action))
+        }
+
+        fun defaultName(mode: RecordMode): String {
+            val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            return (if (mode == RecordMode.SCREEN) "Screen_" else "Audio_") + ts
+        }
+
+        fun formatElapsed(ms: Long): String {
+            val s = ms / 1000
+            val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+            return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+        }
+    }
+}
