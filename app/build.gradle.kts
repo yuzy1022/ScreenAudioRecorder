@@ -13,8 +13,8 @@ android {
         // 시스템 오디오 캡처(AudioPlaybackCapture)는 Android 10(API 29)부터 지원
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
     }
 
     buildTypes {

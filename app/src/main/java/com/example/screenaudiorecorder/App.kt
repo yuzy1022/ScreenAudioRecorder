@@ -3,6 +3,13 @@ package com.example.screenaudiorecorder
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import com.example.screenaudiorecorder.data.RecorderState
+import com.example.screenaudiorecorder.service.RecordTileService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.launch
 
 class App : Application() {
     override fun onCreate() {
@@ -19,6 +26,10 @@ class App : Application() {
                 description = "녹화 파일 저장 완료 알림"
             }
         )
+        // 녹화 상태가 바뀌면 상단바 타일 갱신
+        CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
+            RecorderState.status.distinctUntilChangedBy { it::class }.collect { RecordTileService.requestUpdate(this@App) }
+        }
     }
 
     companion object {

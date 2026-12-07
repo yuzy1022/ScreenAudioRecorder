@@ -53,10 +53,10 @@ object OutputSaver {
     }
 
     /** 썸네일 이미지를 지정한 썸네일 폴더 → 녹화 파일과 같은 폴더 → Pictures/ 순으로 별도 저장 */
-    fun saveSidecarImage(context: Context, jpeg: ByteArray, baseName: String, mode: RecordMode, settings: RecorderSettings) {
+    fun saveSidecarImage(context: Context, jpeg: ByteArray, baseName: String, mode: RecordMode, settings: RecorderSettings): Uri {
         val name = "$baseName.jpg"
         val tree = settings.thumbnailFolderUri ?: folderUri(settings, mode)
-        if (tree != null) {
+        return if (tree != null) {
             copyToTree(context, Uri.parse(tree), name, "image/jpeg") { it.write(jpeg) }
         } else {
             insertMediaStore(

@@ -24,6 +24,7 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import com.example.screenaudiorecorder.data.AudioSource
 import com.example.screenaudiorecorder.data.RecordMode
+import com.example.screenaudiorecorder.data.RecorderState
 import com.example.screenaudiorecorder.data.RecordingLibrary
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.service.RecordingService
@@ -115,6 +116,21 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        if (intent.action == ACTION_QUICK_RECORD) {
+            intent.action = null
+            // 상단바 타일: 준비 화면 없이 기본 파일명으로 화면 녹화 시작
+            if (!RecorderState.isActive) {
+                startFlow(
+                    RecordingRequest(
+                        mode = RecordMode.SCREEN,
+                        fileName = RecordingService.defaultName(RecordMode.SCREEN),
+                        tags = emptyList(),
+                        thumbPath = null,
+                        maxDurationMin = SettingsRepository.get(this).maxDurationMin,
+                    )
+                )
+            }
+        }
         val fromOverlay = intent.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
         intent.removeExtra(EXTRA_FROM_OVERLAY)
         if (intent.getBooleanExtra(EXTRA_OPEN_TIMER, false)) {
@@ -137,6 +153,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val ACTION_QUICK_RECORD = "com.example.screenaudiorecorder.QUICK_RECORD"
         const val EXTRA_OPEN_TIMER = "openTimer"
         const val EXTRA_OPEN_INFO = "openInfo"
         const val EXTRA_FROM_OVERLAY = "fromOverlay"

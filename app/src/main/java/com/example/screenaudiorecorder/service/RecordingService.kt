@@ -446,17 +446,14 @@ class RecordingService : Service() {
         else settings.audioFormat.ext to settings.audioFormat.mime
         val uri = OutputSaver.save(this, src, "$fileName.$ext", mime, mode, settings, fileName)
 
-        if (settings.saveThumbnailFile && thumbJpeg != null) {
-            runCatching { OutputSaver.saveSidecarImage(this, thumbJpeg, fileName, mode, settings) }
-        }
+        // 목록에는 저장된 파일의 위치만 기록한다 (썸네일은 녹화 파일 안 커버 이미지 또는 따로 저장한 .jpg 에서 읽음)
+        val sidecarUri = if (settings.saveThumbnailFile && thumbJpeg != null) {
+            runCatching { OutputSaver.saveSidecarImage(this, thumbJpeg, fileName, mode, settings) }.getOrNull()
+        } else null
 
-        val id = UUID.randomUUID().toString()
-        val libThumb = thumbJpeg?.let { bytes ->
-            File(RecordingLibrary.thumbDir(this), "$id.jpg").also { it.writeBytes(scaleJpeg(bytes, 512) ?: bytes) }
-        }
         val entry = RecordingEntry(
-            id = id, mode = mode, name = fileName, uri = uri.toString(), mime = mime, tags = tags,
-            thumbPath = libThumb?.absolutePath, durationMs = duration, sizeBytes = src.length(),
+            id = UUID.randomUUID().toString(), mode = mode, name = fileName, uri = uri.toString(), mime = mime, tags = tags,
+            thumbUri = sidecarUri?.toString(), durationMs = duration, sizeBytes = src.length(),
             createdAt = System.currentTimeMillis(),
         )
         RecordingLibrary.add(this, entry)

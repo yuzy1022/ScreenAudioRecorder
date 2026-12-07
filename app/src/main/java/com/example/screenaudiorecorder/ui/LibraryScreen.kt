@@ -106,7 +106,7 @@ fun LibraryScreen(modifier: Modifier) {
 @Composable
 private fun RecordingRow(e: RecordingEntry) {
     val ctx = LocalContext.current
-    val thumb by rememberBitmap(e.thumbPath, 320)
+    val thumb by rememberEntryThumbnail(e, 320)
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val uri = Uri.parse(e.uri)

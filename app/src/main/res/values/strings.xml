@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">화면·오디오 녹화</string>
+    <string name="tile_label">화면 녹화</string>
 </resources>
