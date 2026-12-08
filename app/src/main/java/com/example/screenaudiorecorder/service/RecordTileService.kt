@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 상단바(빠른 설정) 타일.
- * 대기 중: 누르면 바로 화면 녹화 시작 (화면 캡처 동의 창은 시스템이 띄우므로 앱을 거쳐 요청)
+ * 대기 중: 누르면 화면 녹화 / 오디오 녹음 중 선택 후 시작 (화면 캡처 동의 창은 시스템이 띄우므로 앱을 거쳐 요청)
  * 녹화 중: 누르면 녹화 정지
  */
 class RecordTileService : TileService() {
@@ -86,12 +86,12 @@ class RecordTileService : TileService() {
             }
             RecStatus.Saving -> {
                 tile.state = Tile.STATE_UNAVAILABLE
-                tile.label = "화면 녹화"
+                tile.label = "녹화"
                 setSubtitle(tile, "저장 중…")
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "화면 녹화"
+                tile.label = "녹화"
                 setSubtitle(tile, null)
             }
         }

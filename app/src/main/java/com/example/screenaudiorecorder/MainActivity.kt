@@ -29,6 +29,7 @@ import com.example.screenaudiorecorder.data.RecordingLibrary
 import com.example.screenaudiorecorder.data.SettingsRepository
 import com.example.screenaudiorecorder.service.RecordingService
 import com.example.screenaudiorecorder.ui.AppTheme
+import com.example.screenaudiorecorder.ui.QuickModeDialog
 import com.example.screenaudiorecorder.ui.LiveInfoDialog
 import com.example.screenaudiorecorder.ui.LiveTimerDialog
 import com.example.screenaudiorecorder.ui.MainScreen
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
 
     private var pending: RecordingRequest? = null
     private var showOverlayDialog by mutableStateOf(false)
+    /** 빠른 설정 타일에서 열렸을 때 화면/오디오 선택 창 */
+    private var showQuickModeDialog by mutableStateOf(false)
     private var showTimerDialog by mutableStateOf(false)
     private var showInfoDialog by mutableStateOf(false)
     /** 플로팅 컨트롤에서 연 창이면 닫을 때 녹화 중이던 화면으로 돌아감 */
@@ -87,6 +90,18 @@ class MainActivity : ComponentActivity() {
                 )
                 if (showTimerDialog) LiveTimerDialog(onDismiss = { showTimerDialog = false; returnToRecordingIfNeeded() })
                 if (showInfoDialog) LiveInfoDialog(onDismiss = { showInfoDialog = false; returnToRecordingIfNeeded() })
+                if (showQuickModeDialog) {
+                    QuickModeDialog(
+                        onSelect = { mode ->
+                            showQuickModeDialog = false
+                            startQuickRecording(mode)
+                        },
+                        onDismiss = {
+                            showQuickModeDialog = false
+                            moveTaskToBack(true) // 타일로 열었으니 취소하면 원래 화면으로
+                        },
+                    )
+                }
                 if (showOverlayDialog) {
                     AlertDialog(
                         onDismissRequest = { showOverlayDialog = false; requestProjection() },
@@ -118,18 +133,8 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         if (intent.action == ACTION_QUICK_RECORD) {
             intent.action = null
-            // 상단바 타일: 준비 화면 없이 기본 파일명으로 화면 녹화 시작
-            if (!RecorderState.isActive) {
-                startFlow(
-                    RecordingRequest(
-                        mode = RecordMode.SCREEN,
-                        fileName = RecordingService.defaultName(RecordMode.SCREEN),
-                        tags = emptyList(),
-                        thumbPath = null,
-                        maxDurationMin = SettingsRepository.get(this).maxDurationMin,
-                    )
-                )
-            }
+            // 상단바 타일: 화면 녹화 / 오디오 녹음 중 선택 후 기본 파일명으로 바로 시작
+            if (!RecorderState.isActive) showQuickModeDialog = true
         }
         val fromOverlay = intent.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
         intent.removeExtra(EXTRA_FROM_OVERLAY)
@@ -157,6 +162,19 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_TIMER = "openTimer"
         const val EXTRA_OPEN_INFO = "openInfo"
         const val EXTRA_FROM_OVERLAY = "fromOverlay"
+    }
+
+    private fun startQuickRecording(mode: RecordMode) {
+        if (RecorderState.isActive) return
+        startFlow(
+            RecordingRequest(
+                mode = mode,
+                fileName = RecordingService.defaultName(mode),
+                tags = emptyList(),
+                thumbPath = null,
+                maxDurationMin = SettingsRepository.get(this).maxDurationMin,
+            )
+        )
     }
 
     /** 1) 권한 → 2) 오버레이 → 3) 화면 캡처 동의 → 4) 서비스 시작 */

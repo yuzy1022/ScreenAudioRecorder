@@ -121,10 +121,11 @@ class RecordingOverlay(
             panel.addView(v, LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(margin) })
         }
         val gray = Color.argb(255, 66, 66, 66)
-        styleButton(editBtn, R.drawable.ic_edit, gray, "파일명·태그 편집")
-        styleButton(timerBtn, R.drawable.ic_timer, gray, "자동 종료 타이머")
+        // 버튼 순서: 일시정지 / 녹화 종료 / 타이머 / 편집
         styleButton(pauseBtn, R.drawable.ic_pause, gray, "일시정지")
         styleButton(stopBtn, R.drawable.ic_stop, Color.rgb(229, 57, 53), "정지", margin = 6)
+        styleButton(timerBtn, R.drawable.ic_timer, gray, "자동 종료 타이머", margin = 6)
+        styleButton(editBtn, R.drawable.ic_edit, gray, "파일명·태그 편집")
         styleButton(collapseBtn, R.drawable.ic_chevron_left, Color.TRANSPARENT, "가장자리로 접기", size = 32, pad = 4, margin = 2)
 
         editBtn.setOnClickListener { onEdit() }
